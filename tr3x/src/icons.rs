@@ -4,7 +4,7 @@
 //! cached as PNG and drawn with kitty graphics, two cells wide and one tall; anything else is
 //! two coloured characters.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -418,6 +418,23 @@ pub fn driver_of<'a>(config: Option<&'a Value>, instance: &'a str) -> &'a str {
         .unwrap_or(instance)
 }
 
+/// Every provider instance's resolved Rex `app` name, from a T3 `providers` list.
+/// Uses a `BTreeMap` so serialization order is deterministic when diffing over `panes.sock`.
+pub fn apps_from_providers(providers: &[Value]) -> BTreeMap<String, &'static str> {
+    let mut out = BTreeMap::new();
+    for p in providers {
+        let Some(instance) = p["instanceId"].as_str().filter(|i| !i.is_empty()) else {
+            continue;
+        };
+        let driver = p["driver"].as_str().unwrap_or(instance);
+        out.insert(
+            instance.to_string(),
+            program_name(driver).unwrap_or("t3code"),
+        );
+    }
+    out
+}
+
 /// The real tr3x binary, through any provider link this process was started from.
 pub fn real_exe() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
@@ -633,5 +650,22 @@ mod tests {
         assert_eq!(KeptApp::decode("claude:"), None);
         assert_eq!(KeptApp::decode("unknown:codex"), None);
         assert_eq!(KeptApp::decode("evil\x1b]:codex"), None);
+    }
+
+    #[test]
+    fn apps_from_providers_maps_builtin_custom_and_unknown_drivers() {
+        let providers = vec![
+            json!({"instanceId": "claude-work", "driver": "claudeAgent"}),
+            json!({"instanceId": "acp:antigravity:work", "driver": "antigravity"}),
+            json!({"instanceId": "codex", "driver": "codex"}),
+            json!({"instanceId": "muse", "driver": "muse"}),
+            json!({"instanceId": "", "driver": "codex"}),
+        ];
+        let apps = apps_from_providers(&providers);
+        assert_eq!(apps.get("claude-work"), Some(&"claude"));
+        assert_eq!(apps.get("acp:antigravity:work"), Some(&"antigravity"));
+        assert_eq!(apps.get("codex"), Some(&"codex"));
+        assert_eq!(apps.get("muse"), Some(&"t3code"));
+        assert_eq!(apps.len(), 4);
     }
 }
